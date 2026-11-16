@@ -12,6 +12,8 @@
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "driver/temperature_sensor.h"
+#include "driver/gpio.h"
+#include "hal/gpio_ll.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -40,6 +42,18 @@ static const char *TAG = "S06";
 //     log_qdrop,log_send_err,ev_send_err,temp_c             thống kê mỗi 1 s; temp_c: cảm biến nhiệt trong
 //                                                           chip ESP32-S3, °C, "nan" khi không đọc được
 //                                                           (T5, Liam 30/10; không phải nhiệt độ môi trường)
+//   T3,qseq,t_us,src,gpio,lvl,gseq,run                      một cạnh chân (ISR GPIO, t_us = esp_timer trong ISR;
+//                                                           S06 T3, thiết kế 2026-11-15_Thiet_ke_S06_T3_danh_dau_v1
+//                                                           mục 3; định dạng CODE đồng ý 17/11):
+//     src M: cạnh lên chân đánh dấu Pi (GPIO38), mọi lượt và ngoài lượt (đồng hồ ESP32 ↔ Pi);
+//     src D: mọi cạnh PF3 của H7 (GPIO36; H7 đảo PF3 sau mỗi lần hẹn lại CCR), chỉ trong lượt t3;
+//     src N: cạnh encoder đầu tiên của từng chân trong S06_T3_ENC_WIN_US sau một cạnh D (mỗi chân một
+//            lần), chỉ trong lượt t3;
+//     src O: ESP32 đảo GPIO39 (t_us lấy ngay TRƯỚC lệnh ghi), src L: cạnh đó tới GPIO37 qua dây nối tắt
+//            (L − O = trễ ngắt GPIO cộng lệnh ghi, cận trên), mỗi S06_T3_LOOP_US, chỉ trong lượt t3;
+//     lvl: mức chân đọc trong ISR (O: mức vừa ghi); gseq: số thứ tự bộ ghi cạnh, tăng cả khi vòng đệm
+//     đầy (hở gseq = cạnh mất trước khi gửi, đếm thêm ở t3_ovf_run của #run_stats); run: lượt đang
+//     chạy, 0 = ngoài lượt. Hồ sơ t3: Liam 17/11, CODE_S06, "Hồ sơ t3 riêng (Recommended)".
 //   #fw,..  #run_start,..  #run_end,..  #ack,..             dòng văn bản, cuối dòng có qseq=
 //                                                           (#run_start có imu_init, imu_init_ms: T4 (1);
 //                                                           ngay sau #run_end: #run_stats,log_send_err_run,
@@ -62,8 +76,17 @@ static const char *TAG = "S06";
 #define S06_T6_HOLD_US     1000000LL      // T6: giữ mỗi mức 1 s (≥ 100 frame bỏ + 200 frame chấm) [ĐỀ XUẤT]
 #define S06_STAT_US        1000000LL
 
-enum { PROF_ZERO = 0, PROF_HEAVY, PROF_T6 };
-static const char *const PROF_NAME[] = { "zero", "heavy", "t6" };
+// T3 (thiết kế T3 mục 3; chân: thiết kế env §9, Liam 31/10 "Theo khuyến nghị")
+#define S06_T3_PIN_MARK    38             // ← Pi GPIO17 (chân 11), chân đánh dấu
+#define S06_T3_PIN_DBG     36             // ← H7 PF3
+#define S06_T3_PIN_LOOP_O  39             // → nối tắt tới GPIO37
+#define S06_T3_PIN_LOOP_I  37
+#define S06_T3_RING        512            // ≥ 0,5 s ở nhịp T3 lớn nhất (1 D + 8 N mỗi bậc, bậc cách ≥ 50 ms)
+#define S06_T3_ENC_WIN_US  11000          // cửa sổ ghép lớn nhất 10,5 ms (2 rad/s) + biên
+#define S06_T3_LOOP_US     100000         // nhịp đo trễ ngắt (GPIO39 → GPIO37) trong lượt t3
+
+enum { PROF_ZERO = 0, PROF_HEAVY, PROF_T6, PROF_T3 };
+static const char *const PROF_NAME[] = { "zero", "heavy", "t6", "t3" };
 
 // ─── Hàng đợi sự kiện ────────────────────────────────────────────────────────
 enum { EV_IMU = 1, EV_PWM, EV_TEXT };
@@ -91,6 +114,138 @@ static volatile uint32_t s_enc_ovf;
 // Pi so số dòng E nhận được với số producer đã đọc, thấy cả mất đầu/đuôi (Codex Sol vòng 2/2 S41)
 static uint32_t s_enc_reads;
 
+// ─── Vòng đệm cạnh chân T3 (nơi ghi: ISR GPIO và callback esp_timer, cùng lõi 0; nơi đọc: tx_task) ─
+typedef struct { int64_t t_us; uint32_t gseq; uint16_t run; char src; uint8_t gpio; uint8_t lvl; } t3_ev_t;
+static t3_ev_t           s_t3_ring[S06_T3_RING];
+static volatile uint32_t s_t3_head, s_t3_tail;
+static volatile uint32_t s_t3_gseq, s_t3_ovf;
+static volatile bool     s_t3_on;              // lượt t3 đang chạy: ngắt D, N, L bật
+static volatile uint16_t s_t3_run;             // run của lượt đang chạy (mọi hồ sơ), 0 = ngoài lượt
+static volatile int64_t  s_t3_enc_deadline;    // hết hạn ghi cạnh N của lần mở gần nhất
+static volatile uint32_t s_t3_loop_lvl;
+static const uint8_t T3_ENC_PINS[8] = { FL_ENC_A, FL_ENC_B, FR_ENC_A, FR_ENC_B,
+                                        RL_ENC_A, RL_ENC_B, RR_ENC_A, RR_ENC_B };
+
+// Bật ngắt một chân: xóa cờ cạnh cũ (cạnh lúc ngắt đang tắt không được ghi thành cạnh mới) rồi bật.
+// Dùng HAL trực tiếp (không khóa, gọi được trong ISR); ngắt GPIO của dịch vụ ISR nằm ở lõi 0 (s06_init).
+static inline void t3_pin_on(uint32_t pin) {
+    if (pin < 32) gpio_ll_clear_intr_status(&GPIO, 1u << pin);
+    else gpio_ll_clear_intr_status_high(&GPIO, 1u << (pin - 32));
+    gpio_ll_intr_enable_on_core(&GPIO, 0, pin);
+}
+
+static inline void t3_pin_off(uint32_t pin) { gpio_ll_intr_disable(&GPIO, pin); }
+
+// Ghi một cạnh. Gọi trong ISR GPIO hoặc callback esp_timer (lõi 0); hai nơi không chen nhau giữa
+// chừng vì callback tắt ngắt quanh lệnh ghi (t3_loop_cb).
+static inline void t3_rec(char src, uint32_t pin, int64_t t, uint32_t lvl) {
+    uint32_t g = ++s_t3_gseq;
+    uint32_t h = s_t3_head, next = (h + 1) % S06_T3_RING;
+    if (next == s_t3_tail) { s_t3_ovf = s_t3_ovf + 1; return; }
+    s_t3_ring[h] = (t3_ev_t){ .t_us = t, .gseq = g, .run = s_t3_run, .src = src, .gpio = (uint8_t)pin,
+                              .lvl = (uint8_t)lvl };
+    s_t3_head = next;
+}
+
+static void t3_isr_mark(void *arg) {
+    int64_t t = esp_timer_get_time();
+    if (!s_tx_ready) return;                     // như sự kiện IMU: chưa có socket thì không ghi
+    t3_rec('M', S06_T3_PIN_MARK, t, gpio_ll_get_level(&GPIO, S06_T3_PIN_MARK));
+}
+
+static void t3_isr_dbg(void *arg) {
+    int64_t t = esp_timer_get_time();
+    if (!s_t3_on) { t3_pin_off(S06_T3_PIN_DBG); return; }
+    t3_rec('D', S06_T3_PIN_DBG, t, gpio_ll_get_level(&GPIO, S06_T3_PIN_DBG));
+    s_t3_enc_deadline = t + S06_T3_ENC_WIN_US;
+    for (int i = 0; i < 8; i++) t3_pin_on(T3_ENC_PINS[i]);
+}
+
+static void t3_isr_enc(void *arg) {
+    int64_t t = esp_timer_get_time();
+    uint32_t pin = (uint32_t)(uintptr_t)arg;
+    t3_pin_off(pin);                             // mỗi lần mở chỉ ghi cạnh đầu tiên của chân này
+    if (!s_t3_on || t > s_t3_enc_deadline) return;
+    t3_rec('N', pin, t, gpio_ll_get_level(&GPIO, pin));
+}
+
+static void t3_isr_loop(void *arg) {
+    int64_t t = esp_timer_get_time();
+    if (!s_t3_on) { t3_pin_off(S06_T3_PIN_LOOP_I); return; }
+    t3_rec('L', S06_T3_PIN_LOOP_I, t, gpio_ll_get_level(&GPIO, S06_T3_PIN_LOOP_I));
+}
+
+static void t3_loop_cb(void *arg) {
+    if (!s_t3_on) return;
+    uint32_t lvl = s_t3_loop_lvl ^ 1u;
+    s_t3_loop_lvl = lvl;
+    // Ghi mốc O và đảo chân trong vùng tắt ngắt (lõi 0): ISR L không chạy trước khi mốc O vào vòng
+    // đệm, và không có ngắt chen giữa lấy giờ và ghi chân (L − O chỉ còn trễ ngắt + ghi chân).
+    portDISABLE_INTERRUPTS();
+    int64_t t = esp_timer_get_time();
+    t3_rec('O', S06_T3_PIN_LOOP_O, t, lvl);
+    gpio_ll_set_level(&GPIO, S06_T3_PIN_LOOP_O, lvl);
+    portENABLE_INTERRUPTS();
+}
+
+// Đầu/cuối lượt (gọi trong start_run/end_run, task control_task). run = lượt mới (0 ở cuối lượt);
+// t3 = lượt hồ sơ t3 thì bật ngắt D, L. Thứ tự tắt: cờ trước rồi ngắt, để ISR đang chạy dở thấy cờ tắt
+// và tự đóng chân; ngắt GPIO ở lõi 0, control_task ở lõi khác nên cờ là nơi đồng bộ.
+static void t3_set(uint16_t run, bool t3) {
+    if (t3) {
+        s_t3_enc_deadline = 0;
+        s_t3_run = run;
+        s_t3_on = true;
+        t3_pin_on(S06_T3_PIN_DBG);
+        t3_pin_on(S06_T3_PIN_LOOP_I);
+    } else {
+        s_t3_on = false;
+        t3_pin_off(S06_T3_PIN_DBG);
+        t3_pin_off(S06_T3_PIN_LOOP_I);
+        for (int i = 0; i < 8; i++) t3_pin_off(T3_ENC_PINS[i]);
+        s_t3_run = run;
+    }
+}
+
+static void t3_init(void) {
+    // Chân vào: kéo xuống (chân chưa nối không sinh cạnh giả); chân ra GPIO39 bắt đầu ở 0
+    gpio_config_t in = { .pin_bit_mask = (1ULL << S06_T3_PIN_MARK) | (1ULL << S06_T3_PIN_DBG) |
+                                         (1ULL << S06_T3_PIN_LOOP_I),
+                         .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_DISABLE,
+                         .pull_down_en = GPIO_PULLDOWN_ENABLE, .intr_type = GPIO_INTR_DISABLE };
+    ESP_ERROR_CHECK(gpio_config(&in));
+    gpio_config_t out = { .pin_bit_mask = 1ULL << S06_T3_PIN_LOOP_O, .mode = GPIO_MODE_OUTPUT,
+                          .pull_up_en = GPIO_PULLUP_DISABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                          .intr_type = GPIO_INTR_DISABLE };
+    ESP_ERROR_CHECK(gpio_config(&out));
+    gpio_set_level(S06_T3_PIN_LOOP_O, 0);
+    // Dịch vụ ISR GPIO: thư viện BNO08x đã cài trong imu_init (cờ 0, app_main, lõi 0) cho chân HINT, nên
+    // ở đây thường trả ESP_ERR_INVALID_STATE; các ISR T3 dùng chung ngắt đó với HINT (cùng lõi 0)
+    esp_err_t rc = gpio_install_isr_service(0);
+    if (rc != ESP_OK && rc != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(rc);
+    // Chân encoder: không gọi gpio_config (giữ cấu hình vào của PCNT), chỉ đặt kiểu ngắt mọi cạnh.
+    // gpio_isr_handler_add tự bật ngắt nên tắt ngay; ISR lỡ chạy trước đó thấy s_t3_on = false và tự tắt.
+    for (int i = 0; i < 8; i++) {
+        ESP_ERROR_CHECK(gpio_set_intr_type(T3_ENC_PINS[i], GPIO_INTR_ANYEDGE));
+        ESP_ERROR_CHECK(gpio_isr_handler_add(T3_ENC_PINS[i], t3_isr_enc, (void *)(uintptr_t)T3_ENC_PINS[i]));
+        t3_pin_off(T3_ENC_PINS[i]);
+    }
+    ESP_ERROR_CHECK(gpio_set_intr_type(S06_T3_PIN_DBG, GPIO_INTR_ANYEDGE));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(S06_T3_PIN_DBG, t3_isr_dbg, NULL));
+    t3_pin_off(S06_T3_PIN_DBG);
+    ESP_ERROR_CHECK(gpio_set_intr_type(S06_T3_PIN_LOOP_I, GPIO_INTR_ANYEDGE));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(S06_T3_PIN_LOOP_I, t3_isr_loop, NULL));
+    t3_pin_off(S06_T3_PIN_LOOP_I);
+    ESP_ERROR_CHECK(gpio_set_intr_type(S06_T3_PIN_MARK, GPIO_INTR_POSEDGE));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(S06_T3_PIN_MARK, t3_isr_mark, NULL));   // bật thường trực
+
+    const esp_timer_create_args_t la = { .callback = t3_loop_cb, .name = "s06_t3loop",
+                                         .dispatch_method = ESP_TIMER_TASK };
+    esp_timer_handle_t lh;
+    ESP_ERROR_CHECK(esp_timer_create(&la, &lh));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(lh, S06_T3_LOOP_US));
+}
+
 // ─── Trạng thái lượt ─────────────────────────────────────────────────────────
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_run_active;
@@ -110,7 +265,7 @@ static int      s_last_speed[4];
 static volatile bool    s_gap_reset;
 static volatile int64_t s_gyro_last_t, s_gyro_gap_max;
 // Bộ đếm lúc bắt đầu lượt, để #run_end báo số tăng trong lượt
-static uint32_t s_run0_ev_qdrop, s_run0_enc_ovf, s_run0_log_qdrop;
+static uint32_t s_run0_ev_qdrop, s_run0_enc_ovf, s_run0_log_qdrop, s_run0_t3_ovf;
 // log_send_err tại START: #run_end báo log_send_err_run (Codex Sol vòng 1/2 S37: mốc lấy từ DATA đầu
 // tiên PC nhận được có thể muộn hơn START, làm thiếu lỗi gửi đầu lượt)
 static uint32_t s_run0_log_send_err;
@@ -364,6 +519,15 @@ static void tx_task(void *pv) {
             s_ring_tail = (s_ring_tail + 1) % S06_ENC_RING;
             append(l, n);
         }
+        while (s_t3_tail != s_t3_head) {
+            const t3_ev_t *g = &s_t3_ring[s_t3_tail];
+            char l[96];
+            int n = snprintf(l, sizeof l, "T3,%lu,%lld,%c,%u,%u,%lu,%u\n", (unsigned long)++s_qseq,
+                             (long long)g->t_us, g->src, (unsigned)g->gpio, (unsigned)g->lvl,
+                             (unsigned long)g->gseq, (unsigned)g->run);
+            s_t3_tail = (s_t3_tail + 1) % S06_T3_RING;
+            append(l, n);
+        }
         int64_t now = esp_timer_get_time();
         if (now >= t_stat) {
             format_stat(now);
@@ -455,6 +619,7 @@ static void start_run(int64_t t_now, int prof, int64_t dur_us, bool auto_end) {
     snprintf(all, sizeof all, "%s;fw=%s;dirty=%d;env=%s", cfg, FW_GIT_SHA, FW_GIT_DIRTY, FW_ENV);
     s_run0_ev_qdrop  = s_ev_qdrop;
     s_run0_enc_ovf   = s_enc_ovf;
+    s_run0_t3_ovf    = s_t3_ovf;
     s_run0_log_qdrop = logger_qdrop();
     s_run0_log_send_err = logger_send_err();
     imu_get_drops(&s_run0_imu);
@@ -468,7 +633,9 @@ static void start_run(int64_t t_now, int prof, int64_t dur_us, bool auto_end) {
     s_enc_reads  = 0;
     s_run_id++;
     s_run_active = true;
+    uint16_t run_new = s_run_id;
     taskEXIT_CRITICAL(&s_mux);
+    t3_set(run_new, prof == PROF_T3);     // T3: cạnh M mang lượt này; lượt t3 bật ngắt D, N, L
     // imu_init = mã imu_init() (0 = IMU_INIT_OK), imu_init_ms = thời gian khởi tạo: spec S06 T4 (1), Liam
     // duyệt 29/10 ở phiên THESIS ("Theo khuyến nghị"), vì dòng "BNO085 init OK" chỉ ra cổng serial
     push_text("run_start,run=%u,first_data_seq=%lu,timestamp_us=%lld,profile=%s,duration_s=%lld,auto_end=%d,"
@@ -484,6 +651,7 @@ static void end_run(int64_t t_now, const char *reason) {
     s_run_active = false;
     uint32_t enc_reads = s_enc_reads;
     taskEXIT_CRITICAL(&s_mux);
+    t3_set(0, false);
     imu_drops_t d;
     imu_get_drops(&d);
     push_text("run_end,run=%u,last_data_seq=%lu,log_qdrop=%lu,log_send_err=%lu,timestamp_us=%lld,reason=%s,"
@@ -498,8 +666,10 @@ static void end_run(int64_t t_now, const char *reason) {
               (unsigned long)(d.cb_mutex - s_run0_imu.cb_mutex), (long long)s_gyro_gap_max);
     // S37: own short line (#run_end is already close to the 256-character text buffer)
     // S41: enc_reads_run = số lần đọc count của lượt (dòng E Pi phải nhận = enc_reads_run − enc_ovf_run)
-    push_text("run_stats,run=%u,log_send_err_run=%lu,enc_reads_run=%lu", (unsigned)s_run_id,
-              (unsigned long)(logger_send_err() - s_run0_log_send_err), (unsigned long)enc_reads);
+    // T3: t3_ovf_run = cạnh chân không vào được vòng đệm T3 trong lượt (cũng thấy ở hở gseq)
+    push_text("run_stats,run=%u,log_send_err_run=%lu,enc_reads_run=%lu,t3_ovf_run=%lu", (unsigned)s_run_id,
+              (unsigned long)(logger_send_err() - s_run0_log_send_err), (unsigned long)enc_reads,
+              (unsigned long)(s_t3_ovf - s_run0_t3_ovf));
 }
 
 // ─── Lịch PWM ────────────────────────────────────────────────────────────────
@@ -592,6 +762,7 @@ void s06_init(void) {
     esp_timer_handle_t th;
     ESP_ERROR_CHECK(esp_timer_create(&ta, &th));
     ESP_ERROR_CHECK(esp_timer_start_periodic(th, S06_ENC_PERIOD_US));
+    t3_init();
 
     push_text("fw,sha=%s,dirty=%d,env=%s,imu_period_us=%lu,enc_period_us=%d,dest=%s:%d,cmd_port=%d",
               FW_GIT_SHA, FW_GIT_DIRTY, FW_ENV, (unsigned long)IMU_REPORT_PERIOD_US, S06_ENC_PERIOD_US,
