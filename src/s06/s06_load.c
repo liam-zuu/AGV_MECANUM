@@ -166,6 +166,8 @@ static void t3_isr_mark(void *arg) {
     taskEXIT_CRITICAL_ISR(&s_t3_mux);
 }
 
+// D lấy giờ trước khóa, rồi chờ s_t3_mux, ghi bản ghi và mở 8 chân encoder: cạnh encoder giữa lúc PF3 đổi và lúc
+// mở xong chân không được ghi (vùng mù của (ii) = trễ ISR + chờ khóa + ghi + mở chân; phần sau chưa đo; T3C-R2-3).
 static void t3_isr_dbg(void *arg) {
     int64_t t = esp_timer_get_time();
     taskENTER_CRITICAL_ISR(&s_t3_mux);
@@ -203,8 +205,8 @@ static void t3_isr_loop(void *arg) {
 
 static void t3_loop_cb(void *arg) {
     // Ghi mốc O và đảo chân trong vùng khóa (tắt ngắt ở lõi này, giữ s_t3_mux): ISR L (lõi nào cũng vậy) chỉ
-    // ghi sau khi mốc O đã vào vòng đệm, và không có ngắt chen giữa lấy giờ và ghi chân (L − O = trễ ngắt +
-    // ghi chân, cộng thời gian ISR L chờ khóa: cận trên).
+    // ghi sau khi mốc O đã vào vòng đệm, và không có ngắt chen giữa lấy giờ và ghi chân (L − O = ghi chân + trễ
+    // ngắt tới lúc ISR L lấy giờ; ISR L lấy giờ TRƯỚC khóa, nên L − O không gồm thời gian chờ khóa: T3C-R2-3).
     taskENTER_CRITICAL(&s_t3_mux);
     if (s_t3_loop_on) {
         uint32_t lvl = s_t3_loop_lvl ^ 1u;
