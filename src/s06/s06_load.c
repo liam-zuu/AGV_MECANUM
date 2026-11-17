@@ -139,7 +139,8 @@ static const uint8_t T3_ENC_PINS[8] = { FL_ENC_A, FL_ENC_B, FR_ENC_A, FR_ENC_B,
 // Bật ngắt một chân: xóa cờ cạnh cũ (cạnh lúc ngắt đang tắt không được ghi thành cạnh mới) rồi bật.
 // Dùng HAL trực tiếp (không khóa riêng, gọi được trong ISR); trên ESP32-S3 int_ena không theo lõi (gpio_ll).
 // Giới hạn (T3C-2, Liam 17/11 "Ghi giới hạn"): cạnh encoder rơi giữa lúc PF3 đổi và lúc ISR D chạy tới đây bị
-// xóa, nên (ii) báo cạnh kế; vùng mù bằng trễ ISR của D (cùng cỡ trễ O → L đo được). (ii) chỉ báo số.
+// xóa, nên (ii) báo cạnh kế; vùng mù = trễ ISR của D + chờ khóa s_t3_mux, ghi bản ghi và mở chân tới chân này
+// (phần sau trễ ISR chưa đo; T3C-R2-3). (ii) chỉ báo số.
 static inline void t3_pin_on(uint32_t pin) {
     if (pin < 32) gpio_ll_clear_intr_status(&GPIO, 1u << pin);
     else gpio_ll_clear_intr_status_high(&GPIO, 1u << (pin - 32));
