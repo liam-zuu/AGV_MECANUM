@@ -1,5 +1,6 @@
 #include "vel_ctrl.h"
 #include "motor.h"      // PWM_MAX
+#include "wheel_ctrl.h" // WHEEL_LOOP (mặc định 0: không vòng bánh, mã như 5bde4c5)
 #include <math.h>
 
 static still_params_t    g_still_p = STILL_PARAMS_DEFAULT;
@@ -34,6 +35,9 @@ void vel_ctrl_init(void) {
     g_still = false;
     g_still_since = -1;
     wheel_slip_init(NULL);
+#if WHEEL_LOOP
+    wheel_ctrl_init(NULL);
+#endif
     g_mode = CTRL_MODE;
     g_mode_event = false;
     g_pwm_zero = true;
@@ -45,6 +49,9 @@ void vel_ctrl_set_mode(int mode) {
     g_mode = (mode == CTRL_ADRC) ? CTRL_ADRC : CTRL_PID;
     pid_reset(&g_pid);
     adrc_reset(&g_adrc);
+#if WHEEL_LOOP
+    wheel_ctrl_reset();
+#endif
     g_mode_event = true;
     counters_reset();
 }
@@ -154,6 +161,9 @@ vel_ctrl_out_t vel_ctrl_step(const vel_ctrl_in_t *in) {
     if (!g_motor_prev) {
         pid_reset(&g_pid);
         adrc_reset(&g_adrc);
+#if WHEEL_LOOP
+        wheel_ctrl_reset();
+#endif
         for (int i = 0; i < 4; i++) g_pwm_prev[i] = 0;
     }
     g_motor_prev = true;
@@ -184,16 +194,28 @@ vel_ctrl_out_t vel_ctrl_step(const vel_ctrl_in_t *in) {
 
     // ── 10. Inverse kinematics → PWM ─────────────────────────────────────
     wheel_velocity_t wheels = kinematics_inverse(o.ctrl_out);
+#if WHEEL_LOOP
+    // Vòng tốc độ bánh (thử khả thi, wheel_ctrl.c): lệnh bánh → PI theo encoder từng bánh → PWM
+    {
+        const float w_ref[4]  = { wheels.fl, wheels.fr, wheels.rl, wheels.rr };
+        const float w_meas[4] = { enc_wheels.fl, enc_wheels.fr, enc_wheels.rl, enc_wheels.rr };
+        wheel_ctrl_step(w_ref, w_meas, dt, o.pwm);
+    }
+#else
     o.pwm[0] = kinematics_radps_to_pwm(wheels.fl);
     o.pwm[1] = kinematics_radps_to_pwm(wheels.fr);
     o.pwm[2] = kinematics_radps_to_pwm(wheels.rl);
     o.pwm[3] = kinematics_radps_to_pwm(wheels.rr);
+#endif
 
     // (d) Logic dừng đang giữ: PWM 0, bỏ trạng thái bộ điều khiển (tích phân PID, ESO) để không
     // tích lũy trong lúc đứng; lần chạy sau bắt đầu sạch.
     if (g_still) {
         pid_reset(&g_pid);
         adrc_reset(&g_adrc);
+#if WHEEL_LOOP
+        wheel_ctrl_reset();
+#endif
         o.ctrl_out = (agv_velocity_t){0};
         for (int i = 0; i < 4; i++) o.pwm[i] = 0;
     }
