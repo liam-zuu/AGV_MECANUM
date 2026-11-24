@@ -100,6 +100,7 @@ void wifi_init(void) {
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
     esp_wifi_start();
+    esp_wifi_set_ps(WIFI_PS_NONE);   // C8 F05 24/11 (Liam): no modem sleep, command packets 130-157 ms late with the default PS
     ESP_LOGI(TAG, "WiFi started, connecting to \"%s\" in the background", WIFI_SSID);
 }
 
