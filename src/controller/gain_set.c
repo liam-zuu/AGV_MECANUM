@@ -16,16 +16,13 @@ static const char *const NAMES_PID[GAIN_N]  = { "kp_xy", "ki_xy", "kp_wz", "ki_w
 static const char *const NAMES_ADRC[GAIN_N] = { "omega_c_xy", "omega_o_xy", "omega_c_wz", "omega_o_wz",
                                                 "pos_kp", "pos_ki", "k_psi" };
 
-// Bảng chặn binary chiến dịch (L142, Liam 21/11: chỉ đổi bảng, giữ mọi kẹp). Chặn số vô lý từng gain;
-// miền tune và tam giác LADRC omega_c + 2*omega_o < 200 mỗi trục là việc của script (gain_table.py).
-// Trần: S03 v8.6 mục 2.1 (Liam duyệt 22/11); căn cứ 03_CODE/docs/review/2026-11-21_Fable_API_can_cu_nhom1/
-// vong6/Can_cu_bang_chan_moi.md. Cận dưới: vong3/ket_luan_da_kiem.md dòng 1a-1e; 0 chỉ ở hệ số tích phân
-// (ki_xy, ki_wz, pos_ki: tắt được, PI thành P); kp, omega_c, omega_o, pos_kp, k_psi không tắt (vòng vị trí,
-// vòng hướng IMU luôn bật, QĐ 23). Thứ tự theo NAMES_PID / NAMES_ADRC.
-static const float LO_PID[GAIN_N]  = { 0.001f,   0.0f,    0.001f,  0.0f,   0.0004f, 0.0f,     0.0027f };
-static const float HI_PID[GAIN_N]  = { 41.0f,    1500.0f, 4.6f,    230.0f, 200.0f,  5500.0f,  50.0f   };
-static const float LO_ADRC[GAIN_N] = { 0.00585f, 0.03f,   0.0103f, 0.03f,  0.0004f, 0.0f,     0.0027f };
-static const float HI_ADRC[GAIN_N] = { 200.0f,   100.0f,  200.0f,  100.0f, 200.0f,  40000.0f, 50.0f   };
+// S03 v8.8, đề xuất v4 §1h. SHA-256 của JSON nguồn:
+// ada0196df8b1c53ef331afaa52344f0de85457ae30d1447b7b04efc01a58a7aa
+// Bốn gain tích phân nhận từ 0 (S05 §2.5). Thứ tự theo NAMES_PID / NAMES_ADRC.
+static const float LO_PID[GAIN_N]  = { 0.001f, 0.0f, 0.001f, 0.0f, 0.00031f, 0.0f, 0.00522f };
+static const float HI_PID[GAIN_N]  = { 38.77f, 1417.0f, 7.25f, 198.2f, 196.0f, 5298.0f, 43.58f };
+static const float LO_ADRC[GAIN_N] = { 0.00585f, 0.00147f, 0.0103f, 0.00258f, 0.00049f, 0.0f, 0.00275f };
+static const float HI_ADRC[GAIN_N] = { 199.9f, 99.8f, 199.9f, 96.32f, 8663.0f, 82900.0f, 4096.0f };
 
 static uint32_t s_id;          // id của bộ đang chạy; 0 = gain build sẵn
 static uint32_t s_applied_n;   // số lần áp thành công từ lúc khởi động
