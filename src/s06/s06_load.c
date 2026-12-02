@@ -16,6 +16,7 @@
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 #include "freertos/semphr.h"
+#include "esp_heap_caps.h"
 #include "hal/gpio_ll.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
@@ -371,25 +372,41 @@ static uint32_t           s_qseq, s_eseq;
 // ─── Đường log UART0 → Pi (CH343), xem s06_load.h ─────────────────────────────
 #define S06_UART_NUM             UART_NUM_0
 #define S06_UART_BAUD            2000000        // ~200 kB/s; log heavy ~125 kB/s cả tiền tố (thu4: 120 kB/s văn bản)
-#define S06_UART_TXBUF           (32 * 1024)    // ~0,25 s log heavy; đầy thì uart_write_bytes chờ (không mất)
+// 8 KB (~65 ms log heavy): bản đầu 32 KB thì bật UART không thành (lượt thử 02/12 run00_thu6: luồng vẫn đi UDP;
+// nghi thiếu RAM trong khi WiFi chạy); đầy thì uart_write_bytes chờ, hàng đợi sự kiện / vòng E (1 s) đỡ
+#define S06_UART_TXBUF           (8 * 1024)
 #define S06_UART_START_DELAY_MS  3000           // sau WiFi nối: dòng khởi động (#fw 115200) đã ra hết
 static SemaphoreHandle_t s_uart_mux;
 static volatile bool     s_uart_ok;
 static char              s_ustage[2048];        // dòng dài nhất: tiêu đề CSV logger ~1,1 kB; gói sự kiện 1 400 B
 
 static void s06_uart_start(void) {
+    // Lỗi thì giữ đường UDP và báo một dòng #uart_fail (đi UDP) để Pi thấy, không lặng lẽ
+    const char *step = "mutex";
+    esp_err_t err = ESP_OK;
     s_uart_mux = xSemaphoreCreateMutex();
-    if (!s_uart_mux) return;
-    fflush(stdout);
+    if (s_uart_mux) {
+        step = "install";
+        if (!uart_is_driver_installed(S06_UART_NUM))
+            err = uart_driver_install(S06_UART_NUM, 256, S06_UART_TXBUF, 0, NULL, 0);
+        if (err == ESP_OK) {
+            step = "config";
+            const uart_config_t c = { .baud_rate = S06_UART_BAUD, .data_bits = UART_DATA_8_BITS,
+                                      .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
+                                      .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT };
+            fflush(stdout);
+            err = uart_param_config(S06_UART_NUM, &c);
+        }
+    }
+    if (!s_uart_mux || err != ESP_OK) {
+        push_text("uart_fail,step=%s,err=%d,free_int=%u", step, (int)err,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        return;
+    }
     esp_log_level_set("*", ESP_LOG_NONE);     // UART0 là console: tắt ESP_LOG; printf còn lại Pi bỏ qua (không tiền tố)
-    const uart_config_t c = { .baud_rate = S06_UART_BAUD, .data_bits = UART_DATA_8_BITS,
-                              .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
-                              .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT };
-    if (!uart_is_driver_installed(S06_UART_NUM) &&
-        uart_driver_install(S06_UART_NUM, 256, S06_UART_TXBUF, 0, NULL, 0) != ESP_OK) return;
-    if (uart_param_config(S06_UART_NUM, &c) != ESP_OK) return;
     uart_vfs_dev_use_driver(S06_UART_NUM);    // printf đi qua cùng driver (khóa mỗi lần ghi): không chen giữa gói
     s_uart_ok = true;
+    push_text("uart_ok,baud=%d,txbuf=%d", S06_UART_BAUD, S06_UART_TXBUF);   // dòng đầu của luồng UART
 }
 
 bool s06_uart_ready(void) { return s_uart_ok; }
