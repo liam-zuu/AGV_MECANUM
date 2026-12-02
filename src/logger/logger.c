@@ -18,6 +18,15 @@ static int              sock = -1;
 static struct sockaddr_in dest_addr;
 static QueueHandle_t    log_queue;
 
+// Env đo S06 (-DS06_LOAD): dòng logger đi UART0 → Pi qua s06_uart_send('D', …) thay cho UDP 5005 (CODE 02/12
+// "A + C"; s06_load.h). Các env khác giữ UDP như cũ. LOG_TX trả < 0 khi lỗi, như sendto.
+#ifdef S06_LOAD
+#include "s06/s06_load.h"
+#define LOG_TX(b, n) s06_uart_send('D', (b), (int)(n))
+#else
+#define LOG_TX(b, n) sendto(sock, (b), (n), 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr))
+#endif
+
 // Mất log khép kín (spec controller–IMU v2.2 §8): log_seq tăng mỗi lần push (kể cả khi hàng đợi
 // đầy, nên PC thấy chỗ hổng), log_qdrop đếm dòng không vào được hàng đợi, log_send_err đếm sendto lỗi.
 static uint32_t          s_log_seq;
@@ -151,8 +160,10 @@ void logger_task(void *pv) {
         "pos_on,pos_x,pos_y,pos_th,pos_x_ref,pos_y_ref,pos_th_ref,pos_corr_vx,pos_corr_vy,"
         "pos_th_src,pos_in_pos,still,run_active,pos_reset_n,"
         "ws_res,ws_th,ws_flag,ws_on_count,ws_eval,traj_age_ms\n";
-    sendto(sock, header, strlen(header), 0,
-           (struct sockaddr *)&dest_addr, sizeof(dest_addr));
+#ifdef S06_LOAD
+    while (!s06_uart_ready()) vTaskDelay(pdMS_TO_TICKS(100));   // UART bật trong s06_tx (s06_load.h)
+#endif
+    (void)LOG_TX(header, strlen(header));
 
     ESP_LOGI(TAG, "Logger streaming → %s:%d", LOGGER_PC_IP, LOGGER_UDP_PORT);
 
@@ -170,7 +181,7 @@ void logger_task(void *pv) {
         if (data.kind == LOG_KIND_FW) {
             // Nhận dạng firmware (Liam 09/11): '#' nên PC tách khỏi CSV, vào file events
             int n = snprintf(buf, sizeof(buf), "#fw,sha=%s,dirty=%d,env=%s\n", FW_GIT_SHA, FW_GIT_DIRTY, FW_ENV);
-            if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
+            if (LOG_TX(buf, n) < 0)
                 s_log_send_err++;
             continue;
         }
@@ -185,7 +196,7 @@ void logger_task(void *pv) {
                           (unsigned long)data.gain_first_seq, (unsigned long)s_gain_line_drop,
                           (unsigned long)gain_rx_boot_id());
             if (n >= (int)sizeof(buf)) { s_log_send_err++; continue; }
-            if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
+            if (LOG_TX(buf, n) < 0)
                 s_log_send_err++;
             continue;
         }
@@ -193,7 +204,7 @@ void logger_task(void *pv) {
             int n = us_format_line(buf, sizeof(buf), data.us_ev, &data.us, data.us_seq, data.us_drop);
             if (n < 0 || n >= (int)sizeof(buf)) { s_log_send_err++; continue; }
             for (int k = 0; k < 3; k++)            // 3 bản giống hệt nhau, phòng mất gói UDP (như #run_end)
-                if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
+                if (LOG_TX(buf, n) < 0)
                     s_log_send_err++;
             continue;
         }
@@ -203,7 +214,7 @@ void logger_task(void *pv) {
                              (unsigned long)data.log_seq, (unsigned long)data.tick,
                              (unsigned long)data.log_qdrop, (unsigned long)s_log_send_err,
                              (unsigned long)data.udp_drop, (unsigned long)data.udp_take);
-            if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
+            if (LOG_TX(buf, n) < 0)
                 s_log_send_err++;
             continue;
         }
@@ -259,8 +270,7 @@ void logger_task(void *pv) {
         );
 
         if (len > 0 && len < (int)sizeof(buf)) {
-            if (sendto(sock, buf, len, 0,
-                       (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
+            if (LOG_TX(buf, len) < 0)
                 s_log_send_err++;
         } else {
             s_log_send_err++;           // dòng quá dài hoặc lỗi định dạng: bỏ dòng, có đếm (Codex P14)

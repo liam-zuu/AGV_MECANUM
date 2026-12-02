@@ -25,6 +25,17 @@ void s06_tick(int64_t t_now, int speed_out[4]);
 // Áp lệnh 4 bánh: chỉ ghi compare bánh nào đổi lệnh (hoặc khi force), ghi sự kiện P cho mỗi lần ghi.
 void s06_apply(const int speed[4], bool force);
 
+// Đường log S06 qua UART0 (cáp CH343 ESP32 → Pi cắm thường trực, L185), 2 Mbaud (CODE 02/12 "A + C", Liam:
+// "tôi muốn sửa log"; buổi thử 02/12 run00_thu4 mất gói UDP WiFi và log_qdrop 752 vì lõi 0 bão hòa).
+// Mỗi dòng có tiền tố "@V," (luồng sự kiện, trước là UDP 5007) hay "@D," (dòng logger 100 Hz, trước là
+// UDP 5005); nội dung dòng giữ nguyên. Pi: tools/s06_logger.py --serial tách lại hai file như cũ.
+// Lệnh START/STOP vẫn qua UDP 5011. UART bật trong s06_tx sau khi WiFi nối + S06_UART_START_DELAY_MS
+// (dòng khởi động #fw 115200 của nap_qua_pi đọc trước đó).
+bool s06_uart_ready(void);
+// ch: 'V' hay 'D'; buf: một hay nhiều dòng (dòng cuối thiếu '\n' thì thêm). Trả 0, hay -1 khi UART chưa
+// bật / ghi thiếu / dòng quá dài (người gọi đếm vào *_send_err như sendto lỗi).
+int s06_uart_send(char ch, const char *buf, int n);
+
 #ifdef __cplusplus
 }
 #endif

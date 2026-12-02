@@ -775,7 +775,11 @@ void app_main(void) {
                    // tiếng vọng, cỡ 1/3 CPU 0 ở ưu tiên của logger (ước lượng từ code, chưa đo)
     xTaskCreatePinnedToCore(ultrasonic_task, "ultrasonic", 4096, NULL, 1, NULL, 0);
 #endif
+#ifdef S06_LOAD    // S06 log UART (CODE 02/12 "A + C"): logger sang lõi 1 như s06_tx (lõi 0 bão hòa ở run00_thu4)
+    xTaskCreatePinnedToCore(logger_task,     "logger",     4096, NULL, 1, NULL, 1);
+#else
     xTaskCreatePinnedToCore(logger_task,     "logger",     4096, NULL, 1, NULL, 0);
+#endif
     xTaskCreatePinnedToCore(encoder_task,    "encoder",    4096, NULL, 6, NULL, 1);
     xTaskCreatePinnedToCore(control_task,    "control",    4096, NULL, 5, NULL, 1);
 

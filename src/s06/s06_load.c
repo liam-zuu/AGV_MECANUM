@@ -13,6 +13,9 @@
 #include "esp_wifi.h"
 #include "driver/temperature_sensor.h"
 #include "driver/gpio.h"
+#include "driver/uart.h"
+#include "driver/uart_vfs.h"
+#include "freertos/semphr.h"
 #include "hal/gpio_ll.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
@@ -365,10 +368,62 @@ static char               s_pkt[1400];
 static int                s_pkt_len;
 static uint32_t           s_qseq, s_eseq;
 
+// ─── Đường log UART0 → Pi (CH343), xem s06_load.h ─────────────────────────────
+#define S06_UART_NUM             UART_NUM_0
+#define S06_UART_BAUD            2000000        // ~200 kB/s; log heavy ~125 kB/s cả tiền tố (thu4: 120 kB/s văn bản)
+#define S06_UART_TXBUF           (32 * 1024)    // ~0,25 s log heavy; đầy thì uart_write_bytes chờ (không mất)
+#define S06_UART_START_DELAY_MS  3000           // sau WiFi nối: dòng khởi động (#fw 115200) đã ra hết
+static SemaphoreHandle_t s_uart_mux;
+static volatile bool     s_uart_ok;
+static char              s_ustage[2048];        // dòng dài nhất: tiêu đề CSV logger ~1,1 kB; gói sự kiện 1 400 B
+
+static void s06_uart_start(void) {
+    s_uart_mux = xSemaphoreCreateMutex();
+    if (!s_uart_mux) return;
+    fflush(stdout);
+    esp_log_level_set("*", ESP_LOG_NONE);     // UART0 là console: tắt ESP_LOG; printf còn lại Pi bỏ qua (không tiền tố)
+    const uart_config_t c = { .baud_rate = S06_UART_BAUD, .data_bits = UART_DATA_8_BITS,
+                              .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
+                              .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT };
+    if (!uart_is_driver_installed(S06_UART_NUM) &&
+        uart_driver_install(S06_UART_NUM, 256, S06_UART_TXBUF, 0, NULL, 0) != ESP_OK) return;
+    if (uart_param_config(S06_UART_NUM, &c) != ESP_OK) return;
+    uart_vfs_dev_use_driver(S06_UART_NUM);    // printf đi qua cùng driver (khóa mỗi lần ghi): không chen giữa gói
+    s_uart_ok = true;
+}
+
+bool s06_uart_ready(void) { return s_uart_ok; }
+
+int s06_uart_send(char ch, const char *buf, int n) {
+    if (!s_uart_ok || !buf || n <= 0) return -1;
+    int rc = 0, k = 0;
+    xSemaphoreTake(s_uart_mux, portMAX_DELAY);
+    for (int i = 0; i < n; ) {
+        const char *nl = memchr(buf + i, '\n', (size_t)(n - i));
+        int len = nl ? (int)(nl - (buf + i)) + 1 : n - i;
+        if (k + 3 + len + 1 > (int)sizeof s_ustage) {
+            if (k && uart_write_bytes(S06_UART_NUM, s_ustage, k) != k) rc = -1;
+            k = 0;
+            if (3 + len + 1 > (int)sizeof s_ustage) { rc = -1; i += len; continue; }   // dòng quá dài: bỏ, có đếm
+        }
+        s_ustage[k++] = '@';
+        s_ustage[k++] = ch;
+        s_ustage[k++] = ',';
+        memcpy(s_ustage + k, buf + i, (size_t)len);
+        k += len;
+        if (!nl) s_ustage[k++] = '\n';
+        i += len;
+    }
+    if (k && uart_write_bytes(S06_UART_NUM, s_ustage, k) != k) rc = -1;
+    xSemaphoreGive(s_uart_mux);
+    return rc;
+}
+
 static void flush_pkt(void) {
     if (s_pkt_len == 0) return;
-    if (sendto(s_sock, s_pkt, s_pkt_len, 0, (struct sockaddr *)&s_dest, sizeof s_dest) < 0)
-        s_ev_send_err = s_ev_send_err + 1;
+    int bad = s_uart_ok ? s06_uart_send('V', s_pkt, s_pkt_len) < 0
+                        : sendto(s_sock, s_pkt, s_pkt_len, 0, (struct sockaddr *)&s_dest, sizeof s_dest) < 0;
+    if (bad) s_ev_send_err = s_ev_send_err + 1;
     s_pkt_len = 0;
 }
 
@@ -531,7 +586,10 @@ static void tx_task(void *pv) {
     s_dest.sin_family = AF_INET;
     s_dest.sin_port   = htons(S06_EVT_PORT);
     inet_pton(AF_INET, S06_DEST_IP, &s_dest.sin_addr);
-    ESP_LOGI(TAG, "events -> %s:%d, commands on udp %d", S06_DEST_IP, S06_EVT_PORT, S06_CMD_PORT);
+    ESP_LOGI(TAG, "events -> UART0 %d baud (after %d ms), commands on udp %d", S06_UART_BAUD,
+             S06_UART_START_DELAY_MS, S06_CMD_PORT);
+    vTaskDelay(pdMS_TO_TICKS(S06_UART_START_DELAY_MS));
+    s06_uart_start();
     s_tx_ready = true;
 
     int64_t t_stat = esp_timer_get_time() + S06_STAT_US;
@@ -809,7 +867,9 @@ void s06_init(void) {
               S06_DEST_IP, S06_EVT_PORT, S06_CMD_PORT);
     ESP_LOGI(TAG, "#fw sha=%s dirty=%d env=%s", FW_GIT_SHA, FW_GIT_DIRTY, FW_ENV);
 
-    xTaskCreatePinnedToCore(tx_task,  "s06_tx",  6144, NULL, 2, NULL, 0);
+    // Lõi 1 (buổi thử 02/12 run00_thu4: lõi 0 rảnh trung bình 0,5 % trong lượt heavy, lõi 1 rảnh ~77 %);
+    // ưu tiên 2 dưới control (5) và encoder (6) của lõi 1. cmd_task giữ lõi 0 (nhận UDP).
+    xTaskCreatePinnedToCore(tx_task,  "s06_tx",  6144, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(cmd_task, "s06_cmd", 4096, NULL, 2, NULL, 0);
 }
 
