@@ -9,6 +9,7 @@
 #include "wifi/wifi.h"
 #include "traj_receiver/traj_receiver.h"
 #include "esp_timer.h"
+#include "driver/gptimer.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "driver/temperature_sensor.h"
@@ -111,7 +112,7 @@ static volatile bool     s_tx_ready;
 static volatile uint32_t s_ev_qdrop;
 static volatile uint32_t s_ev_send_err;
 
-// ─── Vòng đệm đọc encoder (một nơi ghi: callback esp_timer; một nơi đọc: tx_task) ─
+// ─── Vòng đệm đọc encoder (một nơi ghi: ISR GPTimer lõi 1; một nơi đọc: tx_task lõi 1) ─
 typedef struct { int64_t t_b; int32_t dur; int32_t c[4]; uint16_t run; } enc_rd_t;
 static enc_rd_t          s_ring[S06_ENC_RING];
 static volatile uint32_t s_ring_head, s_ring_tail;
@@ -341,14 +342,19 @@ static void imu_hook(const imu_event_t *ie) {
     push(&e);
 }
 
-static void enc_timer_cb(void *arg) {
+// Đọc count 1 kHz trong ISR GPTimer ở lõi 1 (S06 03/12, Liam "Theo khuyến nghị cả 3 câu": giữ ngưỡng C1-13 ≤ 2 ms,
+// sửa firmware). Trước đây là callback esp_timer (task esp_timer, lõi 0): lượt T3b run07b 02/12 khoảng lớn nhất
+// giữa hai lần đọc 2354 µs; nghi do lõi 0 gần bão hòa trong lượt heavy (run00_thu4: lõi 0 rảnh 0,5 %). ISR chạy
+// trước mọi task của lõi 1; chỉ vùng khóa có tắt ngắt (taskENTER_CRITICAL ở lõi 1) làm trễ được nó.
+// pcnt_unit_get_count, esp_timer_get_time gọi được trong ISR (pulse_cnt.h, IDF 5.5).
+static bool enc_timer_cb(gptimer_handle_t timer, const gptimer_alarm_event_data_t *ev, void *arg) {
     // S41: kiểm lượt và đếm cùng một vùng khóa với end_run, để mọi lần đọc đã đếm đều thuộc lượt
-    taskENTER_CRITICAL(&s_mux);
+    taskENTER_CRITICAL_ISR(&s_mux);
     bool active = s_run_active;
     uint16_t run = s_run_id;
     if (active) s_enc_reads++;
-    taskEXIT_CRITICAL(&s_mux);
-    if (!active) return;
+    taskEXIT_CRITICAL_ISR(&s_mux);
+    if (!active) return false;
     enc_rd_t r;
     r.run = run;                       // manifest lượt (S58): dòng E mang lượt đã đếm lần đọc này
     int32_t c[ENC_COUNT];
@@ -357,9 +363,28 @@ static void enc_timer_cb(void *arg) {
     r.dur = (int32_t)(esp_timer_get_time() - r.t_b);
     for (int i = 0; i < 4; i++) r.c[i] = c[i];
     uint32_t h = s_ring_head, next = (h + 1) % S06_ENC_RING;
-    if (next == s_ring_tail) { s_enc_ovf = s_enc_ovf + 1; return; }
+    if (next == s_ring_tail) { s_enc_ovf = s_enc_ovf + 1; return false; }
     s_ring[h] = r;
     s_ring_head = next;
+    return false;
+}
+
+// Ngắt được cài trên lõi gọi gptimer_register_event_callbacks/gptimer_enable (esp_intr_alloc), nên dựng timer
+// trong một task ghim lõi 1 rồi xóa task.
+static void enc_timer_setup_task(void *arg) {
+    gptimer_handle_t t = NULL;
+    const gptimer_config_t cfg = { .clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP,
+                                   .resolution_hz = 1000000 };
+    ESP_ERROR_CHECK(gptimer_new_timer(&cfg, &t));
+    const gptimer_event_callbacks_t cbs = { .on_alarm = enc_timer_cb };
+    ESP_ERROR_CHECK(gptimer_register_event_callbacks(t, &cbs, NULL));
+    const gptimer_alarm_config_t al = { .alarm_count = S06_ENC_PERIOD_US, .reload_count = 0,
+                                        .flags.auto_reload_on_alarm = true };
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(t, &al));
+    ESP_ERROR_CHECK(gptimer_enable(t));
+    ESP_ERROR_CHECK(gptimer_start(t));
+    ESP_LOGI(TAG, "enc gptimer %d us on core %d", S06_ENC_PERIOD_US, xPortGetCoreID());
+    vTaskDelete(NULL);
 }
 
 // ─── Gửi UDP (gom nhiều dòng một gói) ────────────────────────────────────────
@@ -872,11 +897,7 @@ void s06_init(void) {
         s_tsens = NULL;
     }
 
-    const esp_timer_create_args_t ta = { .callback = enc_timer_cb, .name = "s06_enc",
-                                         .dispatch_method = ESP_TIMER_TASK };
-    esp_timer_handle_t th;
-    ESP_ERROR_CHECK(esp_timer_create(&ta, &th));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(th, S06_ENC_PERIOD_US));
+    xTaskCreatePinnedToCore(enc_timer_setup_task, "s06_enc_set", 3072, NULL, 3, NULL, 1);
     t3_init();
 
     push_text("fw,sha=%s,dirty=%d,env=%s,imu_period_us=%lu,enc_period_us=%d,dest=%s:%d,cmd_port=%d",
