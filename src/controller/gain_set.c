@@ -16,13 +16,15 @@ static const char *const NAMES_PID[GAIN_N]  = { "kp_xy", "ki_xy", "kp_wz", "ki_w
 static const char *const NAMES_ADRC[GAIN_N] = { "omega_c_xy", "omega_o_xy", "omega_c_wz", "omega_o_wz",
                                                 "pos_kp", "pos_ki", "k_psi" };
 
-// S03 v8.8 §2.1, bảng §1h Liam duyệt 28/11/2026. SHA-256 của bang_v5.json (bảng v6), tính trên byte sau khi đổi CRLF thành LF:
-// 55fe1fd71dd7b3fae874d020f3669deda18df312d4e0c6b39f433d93ce345295
+// S03 v8.8 §2.1, cách tính §1h (Liam duyệt 28/11/2026), tính lại theo plant gộp 03/12/2026 (L187: Liam "đúng, chuyển
+// cho CODE"; hil int/plant-moi 340bc0c / 0457ad7): 03_CODE/docs/_source/2026-12-03_bang_chan_plant_moi/bang_v6.json,
+// SHA-256 tính trên byte sau khi đổi CRLF thành LF (trước: bang_v5.json 55fe1fd7…):
+// 7276c0eca1fc623f662436cfc95e8edf0be3ccfc497904f71026fd441ed20965
 // Bốn gain tích phân nhận từ 0 (S05 §2.5). Thứ tự theo NAMES_PID / NAMES_ADRC.
-static const float LO_PID[GAIN_N]  = { 0.001f, 0.0f, 0.001f, 0.0f, 0.000311f, 0.0f, 0.00522f };
-static const float HI_PID[GAIN_N]  = { 38.77f, 1417.0f, 7.249f, 198.2f, 196.0f, 5298.0f, 43.58f };
+static const float LO_PID[GAIN_N]  = { 0.001f, 0.0f, 0.001f, 0.0f, 0.000323f, 0.0f, 0.00557f };
+static const float HI_PID[GAIN_N]  = { 37.28f, 1366.0f, 6.757f, 182.4f, 196.1f, 5315.0f, 43.63f };
 static const float LO_ADRC[GAIN_N] = { 0.00586f, 0.00147f, 0.0103f, 0.00258f, 0.000491f, 0.0f, 0.00275f };
-static const float HI_ADRC[GAIN_N] = { 199.9f, 99.8f, 199.9f, 96.32f, 8663.0f, 82910.0f, 4096.0f };
+static const float HI_ADRC[GAIN_N] = { 199.9f, 99.78f, 199.9f, 95.97f, 8663.0f, 81840.0f, 4096.0f };
 
 static uint32_t s_id;          // id của bộ đang chạy; 0 = gain build sẵn
 static uint32_t s_applied_n;   // số lần áp thành công từ lúc khởi động
