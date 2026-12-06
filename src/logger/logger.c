@@ -214,7 +214,7 @@ void logger_task(void *pv) {
             int n = snprintf(buf, sizeof(buf),
                              "#enc_guard,ev=%s,wheel=%d,t_us=%lld,still_us=%lld,duty=%d,count=%ld,seq=%lu,drop=%lu,boot=%08lx\n",
                              data.enc_ev == LOG_ENC_LATCH ? "latch" : "release", (int)data.enc_wheel,
-                             (long long)data.enc_t_us, (long long)data.enc_still_us, data.enc_duty,
+                             (long long)data.enc_t_us, (long long)data.enc_still_us, (int)data.enc_duty,
                              (long)data.enc_count, (unsigned long)data.enc_seq, (unsigned long)data.enc_drop,
                              (unsigned long)gain_rx_boot_id());
             if (n < 0 || n >= (int)sizeof(buf)) { s_log_send_err++; continue; }
