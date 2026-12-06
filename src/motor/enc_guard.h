@@ -6,12 +6,14 @@
  * Plain C, no ESP-IDF: host test test/host/test_enc_guard.c.
  *
  * Wheel i is held at control tick k when the motor is on at ticks k-1 and k, the duty written to
- * motor_set for wheel i at tick k-1 (after every cut, ENC_GUARD_DUTY_MIN excluded) has |duty| >
- * ENC_GUARD_DUTY_MIN and the sign of the first held tick of the run, and the count the control loop
- * uses (g_enc_count) did not change from tick k-1. The standstill length is t[k] - t[s], s = the tick
- * before the first held tick: the definition of hil tools/s07_p2_nguong.py, which set T_enc from the
- * A-PID and A-LADRC floor logs (424 ms longest + one 10 ms tick = 434 ms, duty_min 151 per mille;
- * thesis repo 05_DATA/results/S07/2026-12-06_run03_P2_nguong_hai; Liam 06/12 "Lay T_enc ca hai").
+ * motor_set for wheel i at tick k-1 (after every cut) has |duty| > ENC_GUARD_DUTY_MIN, and the count
+ * the control loop uses (g_enc_count) did not change from tick k-1. A run is a sequence of held ticks
+ * whose duty keeps one sign; a held tick with the other sign ends the run and starts a new one there
+ * (S7C4-4). The standstill length is t[k] - t[s], s = the tick before the first held tick of the run:
+ * the definition of hil tools/s07_p2_nguong.py, which set T_enc from the A-PID and A-LADRC floor logs
+ * (424 ms longest + one 10 ms tick = 434 ms, duty_min 151 per mille; thesis repo
+ * 05_DATA/results/S07/2026-12-06_run03_P2_nguong_hai; Liam 06/12 "Lay T_enc ca hai"; the S7C4-4 sign
+ * rule gives the same 424.045 ms longest run on those 56 logs, checked 06/12).
  * A length >= ENC_GUARD_T_US latches. While latched every motor_set writes 0 (all wheels, all paths).
  * The latch holds until a valid iBUS frame has SWA off and a later valid frame has SWA on. */
 #include <stdbool.h>

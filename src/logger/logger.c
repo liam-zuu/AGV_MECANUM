@@ -92,17 +92,14 @@ void logger_push_us(int ev, const us_run_t *r, uint32_t ev_seq) {
 }
 
 #ifdef S07_ENC_GUARD
-// Sự kiện #enc_guard (S07 P2, chỉ env s07_p2_*): chốt / nhả của bộ phát hiện mất encoder (enc_guard.h),
-// và dòng tổng kết lượt ngay trước #run_end (S7C4-1). Như #us: không lấy log_seq, một phần tử hàng đợi,
-// logger_task phát 3 bản; s_enc_drop đếm sự kiện mất (tích lũy, có trong mọi dòng kể cả tổng kết).
+// Sự kiện #enc_guard (S07 P2, chỉ env s07_p2_*): chốt / nhả của bộ phát hiện mất encoder (enc_guard.h).
+// Như #us: không lấy log_seq, một phần tử hàng đợi, logger_task phát 3 bản; s_enc_drop đếm sự kiện mất
+// (tích lũy; cũng in trong #run_end, S7C4-1).
 static uint32_t s_enc_drop;
 
 void logger_push_enc(int ev, int wheel, int64_t t_us, int64_t still_us, int duty, int32_t count,
                      uint32_t seq) {
     if (log_queue == NULL) return;
-    // Tổng kết lượt đi ngay trước 3 bản #run_end (main.c push_run_end): chừa chỗ cho chúng như #us (L95-R2-1);
-    // mọi phần tử đều do control_task đưa vào nên chỗ trống đọc ở đây không giảm trước lần đưa kế tiếp
-    if (ev == LOG_ENC_RUN_END && uxQueueSpacesAvailable(log_queue) < 4) { s_enc_drop++; return; }
     log_data_t d = { .kind = LOG_KIND_ENC, .enc_ev = (uint8_t)ev, .enc_wheel = (int8_t)wheel,
                      .enc_t_us = t_us, .enc_still_us = still_us, .enc_duty = duty, .enc_count = count,
                      .enc_seq = seq, .enc_drop = s_enc_drop };
@@ -218,17 +215,7 @@ void logger_task(void *pv) {
         }
 #ifdef S07_ENC_GUARD
         if (data.kind == LOG_KIND_ENC) {
-            int n;
-            if (data.enc_ev == LOG_ENC_RUN_END)
-                // Tổng kết lượt: latched lúc hết lượt, số lần chốt trong lượt, mốc và log_seq lần chốt đầu
-                // (first_t_us = -1, first_seq = 0 khi không chốt)
-                n = snprintf(buf, sizeof(buf),
-                             "#enc_guard,ev=run_end,latched=%d,n_latch=%ld,first_t_us=%lld,first_seq=%lu,drop=%lu,boot=%08lx\n",
-                             (int)data.enc_wheel, (long)data.enc_count, (long long)data.enc_t_us,
-                             (unsigned long)data.enc_seq, (unsigned long)data.enc_drop,
-                             (unsigned long)gain_rx_boot_id());
-            else
-                n = snprintf(buf, sizeof(buf),
+            int n = snprintf(buf, sizeof(buf),
                              "#enc_guard,ev=%s,wheel=%d,t_us=%lld,still_us=%lld,duty=%d,count=%ld,seq=%lu,drop=%lu,boot=%08lx\n",
                              data.enc_ev == LOG_ENC_LATCH ? "latch" : "release", (int)data.enc_wheel,
                              (long long)data.enc_t_us, (long long)data.enc_still_us, (int)data.enc_duty,
@@ -243,10 +230,20 @@ void logger_task(void *pv) {
 #endif
         if (data.kind == LOG_KIND_RUN_END) {
             // Dòng tổng kết cuối lượt (bắt đầu bằng '#': PC tách khỏi CSV)
-            int n = snprintf(buf, sizeof(buf), "#run_end,seq=%lu,last_data_seq=%lu,log_qdrop=%lu,log_send_err=%lu,udp_drop=%lu,udp_take=%lu\n",
+            int n = snprintf(buf, sizeof(buf), "#run_end,seq=%lu,last_data_seq=%lu,log_qdrop=%lu,log_send_err=%lu,udp_drop=%lu,udp_take=%lu"
+#ifdef S07_ENC_GUARD
+                             // S07 P2 (S7C4-1): số lần chốt trong lượt, chốt lúc hết lượt, sự kiện #enc_guard mất
+                             // (tích lũy); khóa U32 thêm, tools/agv_logger.py parse_run_end nhận
+                             ",enc_n=%lu,enc_latched=%u,enc_drop=%lu"
+#endif
+                             "\n",
                              (unsigned long)data.log_seq, (unsigned long)data.tick,
                              (unsigned long)data.log_qdrop, (unsigned long)s_log_send_err,
-                             (unsigned long)data.udp_drop, (unsigned long)data.udp_take);
+                             (unsigned long)data.udp_drop, (unsigned long)data.udp_take
+#ifdef S07_ENC_GUARD
+                             , (unsigned long)data.enc_count, (unsigned)data.enc_wheel, (unsigned long)s_enc_drop
+#endif
+                             );
             if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
                 s_log_send_err++;
             continue;

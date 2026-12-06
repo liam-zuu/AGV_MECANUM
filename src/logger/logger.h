@@ -103,10 +103,9 @@ typedef struct {
     uint32_t   us_seq;           // first_seq (start, change) hoặc last_data_seq (end)
     uint32_t   us_drop;          // số sự kiện #us/#us_end mất trước sự kiện này, chụp lúc đưa vào hàng đợi
 #ifdef S07_ENC_GUARD
-    // Chỉ dòng LOG_KIND_ENC (S07 P2, env s07_p2_*; motor/enc_guard.h): chốt / nhả mất encoder, tổng kết lượt.
-    // Tổng kết (LOG_ENC_RUN_END): enc_wheel = chốt lúc hết lượt (0/1), enc_count = số lần chốt trong lượt,
-    // enc_t_us, enc_seq = mốc, log_seq lần chốt đầu (−1, 0 khi không chốt)
-    uint8_t    enc_ev;           // LOG_ENC_LATCH / LOG_ENC_RELEASE / LOG_ENC_RUN_END
+    // Chỉ dòng LOG_KIND_ENC (S07 P2, env s07_p2_*; motor/enc_guard.h): chốt / nhả mất encoder.
+    // Dòng LOG_KIND_RUN_END của env này (S7C4-1): enc_count = số lần chốt trong lượt, enc_wheel = chốt lúc hết lượt
+    uint8_t    enc_ev;           // LOG_ENC_LATCH / LOG_ENC_RELEASE
     int8_t     enc_wheel;        // bánh chốt (0 FL, 1 FR, 2 RL, 3 RR); −1 khi nhả
     int32_t    enc_duty, enc_count;      // duty tick trước, số đếm đứng yên (chốt)
     int64_t    enc_t_us, enc_still_us;   // thời điểm tick, độ dài đứng yên (chốt)
@@ -124,7 +123,7 @@ typedef struct {
 #define LOG_KIND_ENC     5   // dòng "#enc_guard,ev=latch|release,.." (S07 P2, chỉ env s07_p2_*)
 #define LOG_ENC_LATCH    1
 #define LOG_ENC_RELEASE  2
-#define LOG_ENC_RUN_END  3
+
 
 // ─────────────────────────────────────────
 // API

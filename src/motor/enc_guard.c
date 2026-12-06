@@ -38,9 +38,11 @@ bool enc_guard_tick(int64_t t_us, const int32_t count[ENC_GUARD_WHEELS], bool mo
         int d = s_written[i];   // written at the previous tick: this tick has not called motor_set yet
         int a = d < 0 ? -d : d;
         bool held = s_have_prev && s_prev_on && motor_on && a > ENC_GUARD_DUTY_MIN &&
-                    count[i] == s_prev_count[i] && (s_still_from[i] < 0 || sgn(d) == s_sign[i]);
+                    count[i] == s_prev_count[i];
         if (held) {
-            if (s_still_from[i] < 0) {
+            // A sign change ends the old run and this tick starts the new one (S7C4-4: the new
+            // sign was written at the previous tick, so the new run starts there)
+            if (s_still_from[i] < 0 || sgn(d) != s_sign[i]) {
                 s_still_from[i] = s_prev_t;
                 s_sign[i] = sgn(d);
             }

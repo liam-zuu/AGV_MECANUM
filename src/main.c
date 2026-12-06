@@ -343,15 +343,13 @@ static us_run_t s_us_run;
 static int32_t  s_swb_raw = -1;
 
 #ifdef S07_ENC_GUARD
-// S07 P2 (S7C4-1): chốt trong lượt cho dòng tổng kết #enc_guard,ev=run_end; chỉ control_task đọc/ghi
+// S07 P2 (S7C4-1): số lần chốt trong lượt, đi trong #run_end (enc_n); chỉ control_task đọc/ghi
 static int32_t  s_enc_n_latch;
-static int64_t  s_enc_first_t_us = -1;
-static uint32_t s_enc_first_seq;
 #endif
 
 static void run_udp_mark(void) {
 #ifdef S07_ENC_GUARD
-    s_enc_n_latch = 0; s_enc_first_t_us = -1; s_enc_first_seq = 0;
+    s_enc_n_latch = 0;
 #endif
     traj_snapshot_t s;
     traj_receiver_snapshot(&s);
@@ -372,17 +370,17 @@ static void run_udp_mark(void) {
 static void push_run_end(void) {
     // Tổng kết siêu âm của lượt (L95) trước #run_end; last_data_seq = log_seq dòng dữ liệu cuối
     logger_push_us(US_EV_END, &s_us_run, logger_seq());
-#ifdef S07_ENC_GUARD
-    // S07 P2 (S7C4-1): tổng kết chốt của lượt, 3 bản, ngay trước #run_end: lượt không chốt có bằng chứng
-    // dương (n_latch=0); mất sự kiện chốt vẫn thấy qua n_latch, drop
-    logger_push_enc(LOG_ENC_RUN_END, enc_guard_latched() ? 1 : 0, s_enc_first_t_us, 0, 0, s_enc_n_latch,
-                    s_enc_first_seq);
-#endif
     traj_snapshot_t s;
     traj_receiver_snapshot(&s);
     log_data_t d = { .kind = LOG_KIND_RUN_END, .tick = logger_seq(),
                      .udp_drop = s.udp_drop - s_run_udp_drop0,
                      .udp_take = s.udp_take - s_run_udp_take0 };
+#ifdef S07_ENC_GUARD
+    // S07 P2 (S7C4-1, Sol vòng 2): chốt của lượt đi trong chính #run_end (enc_n, enc_latched, enc_drop):
+    // lượt không chốt có bằng chứng dương enc_n=0 mỗi khi có #run_end; mất sự kiện chốt vẫn thấy qua enc_n
+    d.enc_count = s_enc_n_latch;
+    d.enc_wheel = enc_guard_latched() ? 1 : 0;
+#endif
     for (int i = 0; i < 3; i++) logger_push(&d);
 }
 
@@ -485,7 +483,7 @@ static void control_task(void *pv) {
             if (enc_guard_tick(t_now, cnt_ctrl, g_motor_enabled, &ev)) {
                 logger_push_enc(LOG_ENC_LATCH, ev.wheel, ev.t_us, ev.still_us, ev.duty, ev.count,
                                 logger_seq_next());
-                if (s_enc_n_latch++ == 0) { s_enc_first_t_us = ev.t_us; s_enc_first_seq = logger_seq_next(); }
+                s_enc_n_latch++;
             }
         }
 #endif

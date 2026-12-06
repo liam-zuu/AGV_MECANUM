@@ -65,7 +65,7 @@ int main(void)
     first = -1;
     for (int k = 0; k <= 120 && first < 0; k++)
         if (tick(k * 10, true, k < 30 ? 300 : -300)) first = k * 10;
-    expect("sign change", first, 310 + 440);
+    expect("sign change", first, 300 + 440);   /* S7C4-4: new run from the tick the new sign was written */
     /* Motor off at one tick resets (held needs the motor on at k-1 and k) */
     enc_guard_reset();
     first = -1;
