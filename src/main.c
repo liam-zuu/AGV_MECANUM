@@ -343,13 +343,15 @@ static us_run_t s_us_run;
 static int32_t  s_swb_raw = -1;
 
 #ifdef S07_ENC_GUARD
-// S07 P2 (S7C4-1): số lần chốt trong lượt, đi trong #run_end (enc_n); chỉ control_task đọc/ghi
+// S07 P2 (S7C4-1): số lần chốt trong lượt, đi trong #run_end (enc_n); log_seq của dòng dữ liệu cùng tick
+// lần chốt đầu (enc_first_seq, 0 = không chốt; S7C4-R3-1: mốc chốt còn khi sự kiện latch rơi); chỉ control_task
 static int32_t  s_enc_n_latch;
+static uint32_t s_enc_first_seq;
 #endif
 
 static void run_udp_mark(void) {
 #ifdef S07_ENC_GUARD
-    s_enc_n_latch = 0;
+    s_enc_n_latch = 0; s_enc_first_seq = 0;
 #endif
     traj_snapshot_t s;
     traj_receiver_snapshot(&s);
@@ -380,6 +382,8 @@ static void push_run_end(void) {
     // lượt không chốt có bằng chứng dương enc_n=0 mỗi khi có #run_end; mất sự kiện chốt vẫn thấy qua enc_n
     d.enc_count = s_enc_n_latch;
     d.enc_wheel = enc_guard_latched() ? 1 : 0;
+    d.enc_seq   = s_enc_first_seq;
+    d.enc_drop  = logger_enc_drop();   // chụp lúc hết lượt (S7C4-R3-2)
 #endif
     for (int i = 0; i < 3; i++) logger_push(&d);
 }
@@ -483,7 +487,7 @@ static void control_task(void *pv) {
             if (enc_guard_tick(t_now, cnt_ctrl, g_motor_enabled, &ev)) {
                 logger_push_enc(LOG_ENC_LATCH, ev.wheel, ev.t_us, ev.still_us, ev.duty, ev.count,
                                 logger_seq_next());
-                s_enc_n_latch++;
+                if (s_enc_n_latch++ == 0) s_enc_first_seq = logger_seq_next();
             }
         }
 #endif

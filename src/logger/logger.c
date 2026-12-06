@@ -105,6 +105,8 @@ void logger_push_enc(int ev, int wheel, int64_t t_us, int64_t still_us, int duty
                      .enc_seq = seq, .enc_drop = s_enc_drop };
     if (xQueueSend(log_queue, &d, 0) != pdTRUE) s_enc_drop++;
 }
+
+uint32_t logger_enc_drop(void) { return s_enc_drop; }
 #endif
 
 uint32_t logger_seq_next(void) { return s_log_seq + 1; }
@@ -232,16 +234,18 @@ void logger_task(void *pv) {
             // Dòng tổng kết cuối lượt (bắt đầu bằng '#': PC tách khỏi CSV)
             int n = snprintf(buf, sizeof(buf), "#run_end,seq=%lu,last_data_seq=%lu,log_qdrop=%lu,log_send_err=%lu,udp_drop=%lu,udp_take=%lu"
 #ifdef S07_ENC_GUARD
-                             // S07 P2 (S7C4-1): số lần chốt trong lượt, chốt lúc hết lượt, sự kiện #enc_guard mất
-                             // (tích lũy); khóa U32 thêm, tools/agv_logger.py parse_run_end nhận
-                             ",enc_n=%lu,enc_latched=%u,enc_drop=%lu"
+                             // S07 P2 (S7C4-1, R3-1, R3-2): số lần chốt trong lượt, chốt lúc hết lượt, log_seq dòng
+                             // dữ liệu lần chốt đầu (0 = không), sự kiện #enc_guard mất (tích lũy, chụp lúc hết
+                             // lượt); khóa U32 thêm, tools/agv_logger.py parse_run_end nhận
+                             ",enc_n=%lu,enc_latched=%u,enc_first_seq=%lu,enc_drop=%lu"
 #endif
                              "\n",
                              (unsigned long)data.log_seq, (unsigned long)data.tick,
                              (unsigned long)data.log_qdrop, (unsigned long)s_log_send_err,
                              (unsigned long)data.udp_drop, (unsigned long)data.udp_take
 #ifdef S07_ENC_GUARD
-                             , (unsigned long)data.enc_count, (unsigned)data.enc_wheel, (unsigned long)s_enc_drop
+                             , (unsigned long)data.enc_count, (unsigned)data.enc_wheel,
+                             (unsigned long)data.enc_seq, (unsigned long)data.enc_drop
 #endif
                              );
             if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)

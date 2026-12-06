@@ -104,7 +104,8 @@ typedef struct {
     uint32_t   us_drop;          // số sự kiện #us/#us_end mất trước sự kiện này, chụp lúc đưa vào hàng đợi
 #ifdef S07_ENC_GUARD
     // Chỉ dòng LOG_KIND_ENC (S07 P2, env s07_p2_*; motor/enc_guard.h): chốt / nhả mất encoder.
-    // Dòng LOG_KIND_RUN_END của env này (S7C4-1): enc_count = số lần chốt trong lượt, enc_wheel = chốt lúc hết lượt
+    // Dòng LOG_KIND_RUN_END của env này (S7C4-1, R3-1, R3-2): enc_count = số lần chốt trong lượt, enc_wheel =
+    // chốt lúc hết lượt, enc_seq = log_seq dòng dữ liệu lần chốt đầu (0 = không), enc_drop = chụp lúc hết lượt
     uint8_t    enc_ev;           // LOG_ENC_LATCH / LOG_ENC_RELEASE
     int8_t     enc_wheel;        // bánh chốt (0 FL, 1 FR, 2 RL, 3 RR); −1 khi nhả
     int32_t    enc_duty, enc_count;      // duty tick trước, số đếm đứng yên (chốt)
@@ -137,6 +138,7 @@ void logger_push_us(int ev, const us_run_t *r, uint32_t ev_seq);  // #us / #us_e
 #ifdef S07_ENC_GUARD
 void logger_push_enc(int ev, int wheel, int64_t t_us, int64_t still_us, int duty, int32_t count,
                      uint32_t seq);         // #enc_guard (S07 P2): 1 phần tử, phát 3 bản
+uint32_t logger_enc_drop(void);             // số sự kiện #enc_guard mất (tích lũy), cho #run_end
 #endif
 uint32_t logger_seq_next(void);             // log_seq dòng dữ liệu kế tiếp sẽ lấy
 uint32_t logger_qdrop(void);
