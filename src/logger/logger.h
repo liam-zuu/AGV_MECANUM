@@ -102,13 +102,17 @@ typedef struct {
     uint8_t    us_ev;            // US_EV_START / US_EV_CHANGE / US_EV_END (us_state.h)
     uint32_t   us_seq;           // first_seq (start, change) hoặc last_data_seq (end)
     uint32_t   us_drop;          // số sự kiện #us/#us_end mất trước sự kiện này, chụp lúc đưa vào hàng đợi
-    // Chỉ dòng LOG_KIND_ENC (S07 P2, env s07_p2_*; motor/enc_guard.h): chốt / nhả mất encoder
-    uint8_t    enc_ev;           // LOG_ENC_LATCH / LOG_ENC_RELEASE
+#ifdef S07_ENC_GUARD
+    // Chỉ dòng LOG_KIND_ENC (S07 P2, env s07_p2_*; motor/enc_guard.h): chốt / nhả mất encoder, tổng kết lượt.
+    // Tổng kết (LOG_ENC_RUN_END): enc_wheel = chốt lúc hết lượt (0/1), enc_count = số lần chốt trong lượt,
+    // enc_t_us, enc_seq = mốc, log_seq lần chốt đầu (−1, 0 khi không chốt)
+    uint8_t    enc_ev;           // LOG_ENC_LATCH / LOG_ENC_RELEASE / LOG_ENC_RUN_END
     int8_t     enc_wheel;        // bánh chốt (0 FL, 1 FR, 2 RL, 3 RR); −1 khi nhả
     int32_t    enc_duty, enc_count;      // duty tick trước, số đếm đứng yên (chốt)
     int64_t    enc_t_us, enc_still_us;   // thời điểm tick, độ dài đứng yên (chốt)
     uint32_t   enc_seq;          // log_seq của dòng dữ liệu cùng tick
-    uint32_t   enc_drop;         // số sự kiện #enc_guard mất trước sự kiện này
+    uint32_t   enc_drop;         // số sự kiện #enc_guard mất trước sự kiện này (tích lũy)
+#endif
 } log_data_t;
 
 #define LOG_KIND_DATA    0
@@ -120,6 +124,7 @@ typedef struct {
 #define LOG_KIND_ENC     5   // dòng "#enc_guard,ev=latch|release,.." (S07 P2, chỉ env s07_p2_*)
 #define LOG_ENC_LATCH    1
 #define LOG_ENC_RELEASE  2
+#define LOG_ENC_RUN_END  3
 
 // ─────────────────────────────────────────
 // API
@@ -130,8 +135,10 @@ uint32_t logger_seq(void);                  // log_seq của dòng push gần nh
 void logger_push_fw(void);                  // dòng #fw qua UDP; không lấy log_seq (logger.c)
 void logger_push_gain(uint32_t first_seq);  // dòng #gain (bộ gain đang chạy, chụp lúc gọi, trong control_task); như #fw
 void logger_push_us(int ev, const us_run_t *r, uint32_t ev_seq);  // #us / #us_end (L95): 1 phần tử, phát 3 bản
+#ifdef S07_ENC_GUARD
 void logger_push_enc(int ev, int wheel, int64_t t_us, int64_t still_us, int duty, int32_t count,
                      uint32_t seq);         // #enc_guard (S07 P2): 1 phần tử, phát 3 bản
+#endif
 uint32_t logger_seq_next(void);             // log_seq dòng dữ liệu kế tiếp sẽ lấy
 uint32_t logger_qdrop(void);
 uint32_t logger_send_err(void);

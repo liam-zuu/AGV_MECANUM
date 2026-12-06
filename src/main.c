@@ -342,7 +342,17 @@ static uint32_t s_run_udp_drop0, s_run_udp_take0;
 static us_run_t s_us_run;
 static int32_t  s_swb_raw = -1;
 
+#ifdef S07_ENC_GUARD
+// S07 P2 (S7C4-1): chốt trong lượt cho dòng tổng kết #enc_guard,ev=run_end; chỉ control_task đọc/ghi
+static int32_t  s_enc_n_latch;
+static int64_t  s_enc_first_t_us = -1;
+static uint32_t s_enc_first_seq;
+#endif
+
 static void run_udp_mark(void) {
+#ifdef S07_ENC_GUARD
+    s_enc_n_latch = 0; s_enc_first_t_us = -1; s_enc_first_seq = 0;
+#endif
     traj_snapshot_t s;
     traj_receiver_snapshot(&s);
     s_run_udp_drop0 = s.udp_drop;
@@ -362,6 +372,12 @@ static void run_udp_mark(void) {
 static void push_run_end(void) {
     // Tổng kết siêu âm của lượt (L95) trước #run_end; last_data_seq = log_seq dòng dữ liệu cuối
     logger_push_us(US_EV_END, &s_us_run, logger_seq());
+#ifdef S07_ENC_GUARD
+    // S07 P2 (S7C4-1): tổng kết chốt của lượt, 3 bản, ngay trước #run_end: lượt không chốt có bằng chứng
+    // dương (n_latch=0); mất sự kiện chốt vẫn thấy qua n_latch, drop
+    logger_push_enc(LOG_ENC_RUN_END, enc_guard_latched() ? 1 : 0, s_enc_first_t_us, 0, 0, s_enc_n_latch,
+                    s_enc_first_seq);
+#endif
     traj_snapshot_t s;
     traj_receiver_snapshot(&s);
     log_data_t d = { .kind = LOG_KIND_RUN_END, .tick = logger_seq(),
@@ -457,17 +473,20 @@ static void control_task(void *pv) {
 #ifdef S07_ENC_GUARD
         // ── 2a. S07 P2 (motor/enc_guard.h): nhả chốt khi iBUS hợp lệ có SWA tắt rồi bật; rồi xét mất
         //        encoder trên g_enc_count với duty đã ghi ở tick trước (tick này chưa gọi motor_set).
-        //        Sự kiện mang log_seq của dòng dữ liệu cùng tick (bước 12).
+        //        Sự kiện mang log_seq của dòng dữ liệu cùng tick (bước 12). cnt_ctrl: một bản chụp
+        //        g_enc_count dùng chung cho guard và vel_ctrl (bước 8–10) trong tick này (S7C4-2).
+        const int32_t cnt_ctrl[ENC_GUARD_WHEELS] = { g_enc_count[ENC_FL], g_enc_count[ENC_FR],
+                                                     g_enc_count[ENC_RL], g_enc_count[ENC_RR] };
         {
             bool swa_raw = has_rc && (rc.channel[CH_SWA] > 1500);
             if (enc_guard_rc(has_rc, swa_raw))
                 logger_push_enc(LOG_ENC_RELEASE, -1, t_now, 0, 0, 0, logger_seq_next());
-            const int32_t cnt_ctrl[ENC_GUARD_WHEELS] = { g_enc_count[ENC_FL], g_enc_count[ENC_FR],
-                                                         g_enc_count[ENC_RL], g_enc_count[ENC_RR] };
             enc_guard_event_t ev;
-            if (enc_guard_tick(t_now, cnt_ctrl, g_motor_enabled, &ev))
+            if (enc_guard_tick(t_now, cnt_ctrl, g_motor_enabled, &ev)) {
                 logger_push_enc(LOG_ENC_LATCH, ev.wheel, ev.t_us, ev.still_us, ev.duty, ev.count,
                                 logger_seq_next());
+                if (s_enc_n_latch++ == 0) { s_enc_first_t_us = ev.t_us; s_enc_first_seq = logger_seq_next(); }
+            }
         }
 #endif
 
@@ -622,8 +641,12 @@ static void control_task(void *pv) {
             .sp         = vel,
             .enc_rpm    = { g_enc_rpm[ENC_FL], g_enc_rpm[ENC_FR],
                             g_enc_rpm[ENC_RL], g_enc_rpm[ENC_RR] },
+#ifdef S07_ENC_GUARD
+            .enc_count  = { cnt_ctrl[0], cnt_ctrl[1], cnt_ctrl[2], cnt_ctrl[3] },
+#else
             .enc_count  = { g_enc_count[ENC_FL], g_enc_count[ENC_FR],
                             g_enc_count[ENC_RL], g_enc_count[ENC_RR] },
+#endif
             .imu        = have_imu ? &s_imu : NULL,
             .now_us     = t_now,
             .dt         = dt_actual,
