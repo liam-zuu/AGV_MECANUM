@@ -2,6 +2,9 @@
 #include "esp_log.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
+#ifdef S07_ENC_GUARD
+#include "enc_guard.h"
+#endif
 
 static const char *TAG = "MOTOR";
 
@@ -133,6 +136,12 @@ void motor_set_info(motor_id_t id, int speed, motor_set_info_t *info) {
 
     if (speed >  PWM_MAX) speed =  PWM_MAX;
     if (speed < -PWM_MAX) speed = -PWM_MAX;
+
+#ifdef S07_ENC_GUARD
+    // S07 P2 (enc_guard.h): chốt mất encoder chặn ở bước ghi cuối, mọi đường gọi; ghi duty đã áp
+    if (enc_guard_latched()) speed = 0;
+    enc_guard_note_written((int)id, speed);
+#endif
 
     speed *= motor_dir[id];
 

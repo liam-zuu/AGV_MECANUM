@@ -91,6 +91,19 @@ void logger_push_us(int ev, const us_run_t *r, uint32_t ev_seq) {
     if (xQueueSend(log_queue, &d, 0) != pdTRUE) s_us_drop++;
 }
 
+// Sự kiện #enc_guard (S07 P2, chỉ env s07_p2_*): chốt / nhả của bộ phát hiện mất encoder (enc_guard.h).
+// Như #us: không lấy log_seq, một phần tử hàng đợi, logger_task phát 3 bản; s_enc_drop đếm sự kiện mất.
+static uint32_t s_enc_drop;
+
+void logger_push_enc(int ev, int wheel, int64_t t_us, int64_t still_us, int duty, int32_t count,
+                     uint32_t seq) {
+    if (log_queue == NULL) return;
+    log_data_t d = { .kind = LOG_KIND_ENC, .enc_ev = (uint8_t)ev, .enc_wheel = (int8_t)wheel,
+                     .enc_t_us = t_us, .enc_still_us = still_us, .enc_duty = duty, .enc_count = count,
+                     .enc_seq = seq, .enc_drop = s_enc_drop };
+    if (xQueueSend(log_queue, &d, 0) != pdTRUE) s_enc_drop++;
+}
+
 uint32_t logger_seq_next(void) { return s_log_seq + 1; }
 
 uint32_t logger_seq(void)      { return s_log_seq; }
@@ -193,6 +206,19 @@ void logger_task(void *pv) {
             int n = us_format_line(buf, sizeof(buf), data.us_ev, &data.us, data.us_seq, data.us_drop);
             if (n < 0 || n >= (int)sizeof(buf)) { s_log_send_err++; continue; }
             for (int k = 0; k < 3; k++)            // 3 bản giống hệt nhau, phòng mất gói UDP (như #run_end)
+                if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
+                    s_log_send_err++;
+            continue;
+        }
+        if (data.kind == LOG_KIND_ENC) {
+            int n = snprintf(buf, sizeof(buf),
+                             "#enc_guard,ev=%s,wheel=%d,t_us=%lld,still_us=%lld,duty=%d,count=%ld,seq=%lu,drop=%lu,boot=%08lx\n",
+                             data.enc_ev == LOG_ENC_LATCH ? "latch" : "release", (int)data.enc_wheel,
+                             (long long)data.enc_t_us, (long long)data.enc_still_us, data.enc_duty,
+                             (long)data.enc_count, (unsigned long)data.enc_seq, (unsigned long)data.enc_drop,
+                             (unsigned long)gain_rx_boot_id());
+            if (n < 0 || n >= (int)sizeof(buf)) { s_log_send_err++; continue; }
+            for (int k = 0; k < 3; k++)            // 3 bản như #us, phòng mất gói UDP
                 if (sendto(sock, buf, n, 0, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) < 0)
                     s_log_send_err++;
             continue;

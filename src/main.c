@@ -24,6 +24,9 @@
 #ifdef S06_LOAD
 #include "s06/s06_load.h"
 #endif
+#ifdef S07_ENC_GUARD
+#include "motor/enc_guard.h"
+#endif
 
 static const char *TAG = "MAIN";
 
@@ -451,6 +454,23 @@ static void control_task(void *pv) {
                     if (!swa_on) s_motor_off_us = esp_timer_get_time();   // sau khi driver đã tắt (L90-1)
                 }
 
+#ifdef S07_ENC_GUARD
+        // ── 2a. S07 P2 (motor/enc_guard.h): nhả chốt khi iBUS hợp lệ có SWA tắt rồi bật; rồi xét mất
+        //        encoder trên g_enc_count với duty đã ghi ở tick trước (tick này chưa gọi motor_set).
+        //        Sự kiện mang log_seq của dòng dữ liệu cùng tick (bước 12).
+        {
+            bool swa_raw = has_rc && (rc.channel[CH_SWA] > 1500);
+            if (enc_guard_rc(has_rc, swa_raw))
+                logger_push_enc(LOG_ENC_RELEASE, -1, t_now, 0, 0, 0, logger_seq_next());
+            const int32_t cnt_ctrl[ENC_GUARD_WHEELS] = { g_enc_count[ENC_FL], g_enc_count[ENC_FR],
+                                                         g_enc_count[ENC_RL], g_enc_count[ENC_RR] };
+            enc_guard_event_t ev;
+            if (enc_guard_tick(t_now, cnt_ctrl, g_motor_enabled, &ev))
+                logger_push_enc(LOG_ENC_LATCH, ev.wheel, ev.t_us, ev.still_us, ev.duty, ev.count,
+                                logger_seq_next());
+        }
+#endif
+
 
         // ── 2b. SWB — tắt/bật obstacle detection ở MỌI chế độ (L95, Liam 12/11 "SWB + ghi log"; trước
         //        đây chỉ MANUAL, AUTO luôn bật). Không có iBUS hợp lệ thì bật (us_state.c). Cờ chặn cũ
@@ -684,6 +704,11 @@ static void control_task(void *pv) {
         s06_apply(s06_speed, false);
         pwm_fl = s06_speed[0]; pwm_fr = s06_speed[1]; pwm_rl = s06_speed[2]; pwm_rr = s06_speed[3];
 #else
+#ifdef S07_ENC_GUARD
+        // Chốt mất encoder: motor_set cũng ghi 0 (motor.c); đặt 0 ở đây để log và vel_ctrl_applied
+        // ghi đúng duty đã áp
+        if (enc_guard_latched()) { pwm_fl = 0; pwm_fr = 0; pwm_rl = 0; pwm_rr = 0; }
+#endif
         motor_set(MOTOR_FL, pwm_fl);
         motor_set(MOTOR_FR, pwm_fr);
         motor_set(MOTOR_RL, pwm_rl);
