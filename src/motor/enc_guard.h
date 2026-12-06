@@ -11,17 +11,18 @@
  * whose duty keeps one sign; a held tick with the other sign ends the run and starts a new one there
  * (S7C4-4). The standstill length is t[k] - t[s], s = the tick before the first held tick of the run:
  * the definition of hil tools/s07_p2_nguong.py, which set T_enc from the A-PID and A-LADRC floor logs
- * (424 ms longest + one 10 ms tick = 434 ms, duty_min 151 per mille; thesis repo
- * 05_DATA/results/S07/2026-12-06_run03_P2_nguong_hai; Liam 06/12 "Lay T_enc ca hai"; the S7C4-4 sign
- * rule gives the same 424.045 ms longest run on those 56 logs, checked 06/12).
+ * (Liam 06/12 "Lay T_enc ca hai"). On the four-wheel mean plant (hil 3973662, L202) duty_min = 116 per mille
+ * (largest dead zone of rpi5/params.py) and T_enc = 560.297 ms longest (A-PID_G01_O1-F08_1, FL, pwm 150)
+ * + one 10 ms tick = 570 ms; thesis repo 05_DATA/results/S07/2026-12-06_run08_P2_nguong_4tb; Liam 06/12 at
+ * CODE_S07 local_5a03546d: "Doi 116 va 570" (was 151, 434 on the per-wheel plant, run03_P2_nguong_hai).
  * A length >= ENC_GUARD_T_US latches. While latched every motor_set writes 0 (all wheels, all paths).
  * The latch holds until a valid iBUS frame has SWA off and a later valid frame has SWA on. */
 #include <stdbool.h>
 #include <stdint.h>
 
 #define ENC_GUARD_WHEELS    4
-#define ENC_GUARD_DUTY_MIN  151        /* per mille, motor_set unit (PWM_MAX 1000) */
-#define ENC_GUARD_T_US      434000LL   /* T_enc [us] */
+#define ENC_GUARD_DUTY_MIN  116        /* per mille, motor_set unit (PWM_MAX 1000) */
+#define ENC_GUARD_T_US      570000LL   /* T_enc [us] */
 
 typedef struct {
     int     wheel;      /* 0 FL, 1 FR, 2 RL, 3 RR (motor_id_t) */

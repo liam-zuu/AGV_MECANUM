@@ -39,39 +39,39 @@ static long long run_frozen(int duty, int ticks, long long period_ms)
 
 int main(void)
 {
-    /* Length t[k] - t[s], s = tick before the first held tick: 430 ms no, 440 ms yes (T_enc 434) */
-    expect("latch at 440 ms", run_frozen(200, 100, 10), 440);
+    /* Length t[k] - t[s], s = tick before the first held tick: 560 ms no, 570 ms yes (T_enc 570) */
+    expect("latch at 570 ms", run_frozen(200, 100, 10), 570);
     expect("event wheel", s_ev.wheel, 0);
-    expect("event still", s_ev.still_us, 440000);
+    expect("event still", s_ev.still_us, 570000);
     expect("event duty", s_ev.duty, 200);
     expect("event count", s_ev.count, 100);
-    expect("negative duty", run_frozen(-200, 100, 10), 440);
-    /* duty_min is strict: 151 never holds, 152 does */
-    expect("duty 151", run_frozen(151, 100, 10), -1);
-    expect("duty -151", run_frozen(-151, 100, 10), -1);
-    expect("duty 152", run_frozen(152, 100, 10), 440);
-    /* 424 ms longest standstill of the floor logs: a count change at 430 ms resets the run */
+    expect("negative duty", run_frozen(-200, 100, 10), 570);
+    /* duty_min is strict: 116 never holds, 117 does */
+    expect("duty 116", run_frozen(116, 100, 10), -1);
+    expect("duty -116", run_frozen(-116, 100, 10), -1);
+    expect("duty 117", run_frozen(117, 100, 10), 570);
+    /* a count change at 430 ms resets the run */
     enc_guard_reset();
     for (int i = 0; i < 4; i++) s_cnt[i] = 0;
     long long first = -1;
-    for (int k = 0; k <= 100 && first < 0; k++) {
+    for (int k = 0; k <= 120 && first < 0; k++) {
         if (k == 43) s_cnt[0]++;               /* moves at 430 ms */
         if (tick(k * 10, true, 300)) first = k * 10;
     }
-    expect("reset by count change", first, 430 + 440);
+    expect("reset by count change", first, 430 + 570);
     /* Sign change ends the run; the new run starts at the tick before its first held tick */
     enc_guard_reset();
     for (int i = 0; i < 4; i++) s_cnt[i] = 0;
     first = -1;
     for (int k = 0; k <= 120 && first < 0; k++)
         if (tick(k * 10, true, k < 30 ? 300 : -300)) first = k * 10;
-    expect("sign change", first, 300 + 440);   /* S7C4-4: new run from the tick the new sign was written */
+    expect("sign change", first, 300 + 570);   /* S7C4-4: new run from the tick the new sign was written */
     /* Motor off at one tick resets (held needs the motor on at k-1 and k) */
     enc_guard_reset();
     first = -1;
     for (int k = 0; k <= 120 && first < 0; k++)
         if (tick(k * 10, k != 20, 300)) first = k * 10;
-    expect("motor off resets", first, 210 + 440);
+    expect("motor off resets", first, 210 + 570);
     /* The latch blocks: written duty is 0 while latched, so the run does not latch again */
     expect("latched", enc_guard_latched(), 1);
     /* Release: valid SWA off, then valid SWA on; invalid frames do not count */
@@ -87,8 +87,8 @@ int main(void)
     first = -1;
     for (int k = 200; k <= 300 && first < 0; k++)
         if (tick(k * 10, true, 300)) first = k * 10;
-    expect("after release", first, 2000 + 440);
-    /* Tick jitter: 10.2 ms period, latch at the first tick with length >= 434 ms */
+    expect("after release", first, 2000 + 570);
+    /* Tick jitter: 10.2 ms period, latch at the first tick with length >= 570 ms */
     enc_guard_reset();
     for (int i = 0; i < 4; i++) s_cnt[i] = 0;
     first = -1;
@@ -97,7 +97,7 @@ int main(void)
         enc_guard_note_written(0, l || enc_guard_latched() ? 0 : 300);
         if (l) first = k;
     }
-    expect("jitter tick", first, 43);          /* 43 x 10.2 = 438.6 >= 434; 42 x 10.2 = 428.4 */
+    expect("jitter tick", first, 56);          /* 56 x 10.2 = 571.2 >= 570; 55 x 10.2 = 561.0 */
     if (s_fail) printf("%d failed\n", s_fail);
     else printf("all passed\n");
     return s_fail ? 1 : 0;
